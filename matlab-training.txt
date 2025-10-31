@@ -1,0 +1,167 @@
+clc; clear; close all;
+
+%% ----------------------------
+% Parameters
+%% ----------------------------
+imgPath = '101_3.tif';
+patchSize = 128;       % Patch size for training
+stride = 64;           % Sliding window stride
+numEpochs = 40;        % Number of epochs
+miniBatchSize = 16;    % Batch size
+learningRate = 1e-3;   % Initial learning rate
+
+%% ----------------------------
+% Load and preprocess image
+%% ----------------------------
+origImg = imread(imgPath);
+if size(origImg,3) == 3
+    origImg = rgb2gray(origImg);
+end
+
+% Enhance contrast using CLAHE
+origImg = adapthisteq(im2double(origImg));
+figure; imshow(origImg); title('Original CLAHE Enhanced Image');
+
+[h,w] = size(origImg);
+
+%% ----------------------------
+% Generate training patches
+%% ----------------------------
+patchesClean = {};
+patchesDegraded = {};
+count = 1;
+
+for y = 1:stride:(h - patchSize + 1)
+    for x = 1:stride:(w - patchSize + 1)
+        patch = origImg(y:y+patchSize-1, x:x+patchSize-1);
+
+        % Clean binary patch
+        patchCleanBinary = imbinarize(patch,'adaptive','Sensitivity',0.5);
+
+        % Slight degradation (gaussian blur + noise)
+        sigma = 0.3 + rand*0.5;
+        degradedPatch = imgaussfilt(patch,sigma);
+        degradedPatch = degradedPatch + 0.03*randn(size(degradedPatch));
+        degradedPatch = min(max(degradedPatch,0),1);
+
+        patchesClean{count} = patchCleanBinary;
+        patchesDegraded{count} = degradedPatch;
+        count = count + 1;
+    end
+end
+
+numPatches = numel(patchesClean);
+XTrain = zeros(patchSize, patchSize,1,numPatches,'single');
+YTrain = zeros(patchSize, patchSize,1,numPatches,'single');
+
+for i = 1:numPatches
+    XTrain(:,:,1,i) = single(patchesDegraded{i});
+    YTrain(:,:,1,i) = single(patchesClean{i});
+end
+
+%% ----------------------------
+% Define mini U-Net (regression output)
+%% ----------------------------
+layers = [
+    imageInputLayer([patchSize patchSize 1],'Normalization','none','Name','input')
+
+    convolution2dLayer(3,32,'Padding','same','Name','conv1_1')
+    batchNormalizationLayer('Name','bn1_1')
+    reluLayer('Name','relu1_1')
+
+    convolution2dLayer(3,32,'Padding','same','Name','conv1_2')
+    batchNormalizationLayer('Name','bn1_2')
+    reluLayer('Name','relu1_2')
+
+    maxPooling2dLayer(2,'Stride',2,'Name','pool1')
+
+    convolution2dLayer(3,64,'Padding','same','Name','conv2_1')
+    batchNormalizationLayer('Name','bn2_1')
+    reluLayer('Name','relu2_1')
+
+    convolution2dLayer(3,64,'Padding','same','Name','conv2_2')
+    batchNormalizationLayer('Name','bn2_2')
+    reluLayer('Name','relu2_2')
+
+    maxPooling2dLayer(2,'Stride',2,'Name','pool2')
+
+    convolution2dLayer(3,128,'Padding','same','Name','conv3_1')
+    batchNormalizationLayer('Name','bn3_1')
+    reluLayer('Name','relu3_1')
+
+    transposedConv2dLayer(2,64,'Stride',2,'Name','up1')
+
+    convolution2dLayer(3,64,'Padding','same','Name','conv4_1')
+    batchNormalizationLayer('Name','bn4_1')
+    reluLayer('Name','relu4_1')
+
+    transposedConv2dLayer(2,32,'Stride',2,'Name','up2')
+
+    convolution2dLayer(3,32,'Padding','same','Name','conv5_1')
+    batchNormalizationLayer('Name','bn5_1')
+    reluLayer('Name','relu5_1')
+
+    convolution2dLayer(1,1,'Padding','same','Name','conv_out')
+    regressionLayer('Name','regression')
+];
+
+%% ----------------------------
+% Training options
+%% ----------------------------
+options = trainingOptions('adam', ...
+    'InitialLearnRate',learningRate, ...
+    'MaxEpochs',numEpochs, ...
+    'MiniBatchSize',miniBatchSize, ...
+    'Shuffle','every-epoch', ...
+    'Plots','training-progress', ...
+    'Verbose',true);
+
+%% ----------------------------
+% Train network
+%% ----------------------------
+net = trainNetwork(XTrain,YTrain,layers,options);
+
+%% ----------------------------
+% Enhance full fingerprint
+%% ----------------------------
+enhancedImg = zeros(h,w);
+countMat = zeros(h,w);
+
+for y = 1:stride:(h - patchSize + 1)
+    for x = 1:stride:(w - patchSize + 1)
+        patch = origImg(y:y+patchSize-1, x:x+patchSize-1);
+        patchPred = predict(net,single(patch));
+        enhancedImg(y:y+patchSize-1, x:x+patchSize-1) = ...
+            enhancedImg(y:y+patchSize-1, x:x+patchSize-1) + patchPred;
+        countMat(y:y+patchSize-1, x:x+patchSize-1) = ...
+            countMat(y:y+patchSize-1, x:x+patchSize-1) + 1;
+    end
+end
+
+enhancedImg = enhancedImg ./ countMat;
+enhancedImg = min(max(enhancedImg,0),1);
+
+%% ----------------------------
+% Post-processing: sharpen + binarize + skeletonize
+%% ----------------------------
+sharpened = imsharpen(enhancedImg,'Radius',1,'Amount',1.5);
+level = graythresh(sharpened);
+binaryEnhanced = imbinarize(sharpened,level*0.9);
+binaryEnhanced = bwareaopen(binaryEnhanced,20);
+binaryEnhanced = imclose(binaryEnhanced,strel('disk',1));
+skeletonImg = bwmorph(binaryEnhanced,'thin',Inf);
+
+%% ----------------------------
+% Display results
+%% ----------------------------
+figure; imshow(origImg); title('Original CLAHE Image');
+figure; imshow(sharpened); title('Sharpened Enhanced Image');
+figure; imshow(binaryEnhanced); title('Crisp Binary Output');
+figure; imshow(skeletonImg); title('Skeletonized Ridges');
+
+%% ----------------------------
+% Optional: save output images
+%% ----------------------------
+imwrite(enhancedImg,'enhanced_fingerprint.tif');
+imwrite(binaryEnhanced,'binary_fingerprint.tif');
+imwrite(skeletonImg,'skeleton_fingerprint.tif');

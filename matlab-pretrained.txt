@@ -1,0 +1,67 @@
+     clc; clear; close all;
+    % =====================
+    % Step 1: Read Image
+    % =====================
+    img = imread('101_55.tif');  % change filename if needed
+    
+    % Convert to grayscale if not already
+    if size(img,3) == 3
+        gray = rgb2gray(img);
+    else
+        gray = img;
+    end
+    % =====================
+    % Step 2: Wiener Filter
+    % =====================
+    wienerFiltered = wiener2(gray, [2 2]);
+    % =====================
+    % Step 3: Median Filter
+    % =====================
+    medFiltered = medfilt2(wienerFiltered, [2 2]);
+    
+    % =====================
+    % Step 4: CLAHE (Contrast Enhancement)
+    % =====================
+    claheImg = adapthisteq(medFiltered, ...
+                           'ClipLimit', 0.1, ...
+                           'NumTiles', [20 20]);
+    
+    % =====================
+    % Step 5a: Otsu Thresholding
+    % =====================
+    level = graythresh(claheImg);
+    bw_otsu = imbinarize(claheImg, level);
+% =====================
+% Step 6: CNN Enhancement (DnCNN pretrained)
+% =====================
+% Load pretrained denoising network
+net = denoisingNetwork('dncnn');
+
+% Apply CNN denoising to grayscale before thresholding
+cnnEnhanced = denoiseImage(claheImg, net);
+
+% Threshold again after CNN
+level2 = graythresh(cnnEnhanced);
+bw_cnn = imbinarize(cnnEnhanced, level2);
+%%
+cnnSharpened = imsharpen(cnnEnhanced,'Radius',1,'Amount',2.5);
+
+level2 = graythresh(cnnSharpened);
+bw_cnn = imbinarize(cnnSharpened, level2);
+%%
+T = adaptthresh(cnnEnhanced, 0.4);   % play with sensitivity
+bw_adapt = imbinarize(cnnEnhanced, T);
+
+% Combine with Otsu using logical OR
+%bw_cnn = bw_cnn | bw_adapt;
+
+% =====================
+% Step 7: Display Results
+% ===================== 
+
+figure; imshow(gray); title('Grayscale');
+figure; imshow(wienerFiltered); title('Wiener Filtered');
+figure; imshow(medFiltered); title('Median Filtered');
+figure; imshow(claheImg); title('CLAHE Enhanced');
+figure; imshow(bw_otsu); title('Binary (Otsu)');
+figure; imshow(bw_cnn); title('CNN Enhanced Binary'); 
